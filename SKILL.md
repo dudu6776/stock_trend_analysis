@@ -67,7 +67,7 @@ A third small table, shown as context and a flag only. The Buy/Sell/Hold rules a
 - Purpose: an overview of what the press is saying. The user does not want it to influence Buy/Sell/Hold.
 - Sources: only publishers in `NEWS_SOURCES` (user asked for established outlets; the user named The Straits Times, The Business Times, WSJ, The Economist and Yahoo News). Default list (about 75 outlets): The Straits Times, The Business Times, WSJ, Barron's, MarketWatch, The Economist, Yahoo Finance / Yahoo News (Yahoo's own newsroom only, not the syndicated blogs it hosts), Reuters, Bloomberg, Financial Times, CNBC, AP, NYT, Washington Post, Investor's Business Daily, Fortune, Forbes, Axios, BBC, Guardian, Business Insider, Morningstar, Nikkei / Nikkei Asia, Japan Times, SCMP, The Standard (HK), Caixin, CNA, The Edge Singapore/Malaysia, Taipei Times, DigiTimes, Economic Times, Mint, AFR, Korea Herald, Korea JoongAng Daily, Yonhap, Korea Times, Chosun Ilbo, Maeil Business, Korea Economic Daily, Handelsblatt, Les Echos and more. Content farms and blogs (Motley Fool, 24/7 Wall St., Insider Monkey, Simply Wall St., GuruFocus, TIKR, Stocktwits, Benzinga, press releases) are excluded. Edit the dict to change it.
 - Fetching (free, no keys): Yahoo Finance search news via `yfinance` (by ticker and company name; filtered by publisher name), plus Google News RSS search (`news.google.com`, which carries each item's source site; this is what finds Straits Times / Business Times / Korea Herald coverage for SG and KR stocks). If Google News is unreachable the script warns and uses Yahoo only, which is thin outside the US.
-- Relevance: a headline must name the company (Yahoo short name, ticker, or `NEWS_ALIASES`), so market-wide stories merely tagged with the ticker are skipped.
+- Relevance: a headline must name the company (Yahoo short name, ticker, or `NEWS_ALIASES`), so market-wide stories merely tagged with the ticker are skipped. Names in `NEWS_ALIASES` are also used as search terms: add one when the press uses a short name the Yahoo name lacks (e.g. `O39.SI` → OCBC, `U11.SI` → UOB).
 - Scoring (standalone script): VADER compound score of each headline, with finance terms added (`FIN_LEXICON`: beat/miss, upgrade/downgrade, surge/plunge, probe, lawsuit, buyback...). Average ≥ +0.10 → positive, ≤ -0.10 → negative, else neutral (thresholds are guesses). Headline text only; paywalls don't matter.
 - Flag: Uptrend + negative news → "bullish trend but negative news"; Downtrend + positive news → "bearish trend but positive news".
 - No matching headlines → "no news" with 0 articles. Never invent or paraphrase headlines into existence; only show what the script returned.
@@ -142,7 +142,7 @@ NEWS_SOURCES = {
     'the times': 'thetimes.co.uk', 'city a.m.': 'cityam.com', 'politico europe': 'politico.eu',
 }
 # Extra names to look for in headlines when the Yahoo company name is not how the press writes it.
-NEWS_ALIASES = {'005930.KS': ['Samsung'], 'D05.SI': ['DBS'], 'GOOGL': ['Google', 'Alphabet'], 'GOOG': ['Google', 'Alphabet']}
+NEWS_ALIASES = {'005930.KS': ['Samsung'], 'D05.SI': ['DBS'], 'O39.SI': ['OCBC'], 'U11.SI': ['UOB'], 'GOOGL': ['Google', 'Alphabet'], 'GOOG': ['Google', 'Alphabet']}
 # Google News edition by suffix (for the RSS search). Default US English.
 NEWS_EDITION = {'.SI': ('en-SG', 'SG'), '.KS': ('en-US', 'US'), '.HK': ('en-HK', 'HK'), '.L': ('en-GB', 'GB'),
                 '.AX': ('en-AU', 'AU'), '.NS': ('en-IN', 'IN'), '.BO': ('en-IN', 'IN'), '.TO': ('en-CA', 'CA')}
@@ -478,8 +478,9 @@ def news_sentiment(ticker, company=None, days=NEWS_DAYS):
     since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
     keys = _name_keys(ticker, company)
     name_q = _clean_name(company) or (NEWS_ALIASES.get(ticker) or [ticker])[0]   # search query, e.g. "Samsung Electronics"
-    raw = _yahoo_news(ticker, list(dict.fromkeys([ticker, name_q])), since)
-    raw += _google_news(ticker, f'"{name_q}"', days, since)
+    aliases = NEWS_ALIASES.get(ticker, [])   # also searched, e.g. "OCBC" for Oversea-Chinese Banking Corporation
+    raw = _yahoo_news(ticker, list(dict.fromkeys([ticker, name_q] + aliases)), since)
+    raw += _google_news(ticker, ' OR '.join(f'"{q}"' for q in dict.fromkeys([name_q] + aliases)), days, since)
     seen, arts = set(), []
     for a in sorted(raw, key=lambda a: a['date'], reverse=True):
         src = _source_ok(a['source'], a['url'])
