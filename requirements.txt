@@ -2,3 +2,4 @@ yfinance
 statsmodels
 pandas
 numpy
+vaderSentiment
