@@ -4,7 +4,7 @@
 Usage:
   python stock_trend.py AAPL MSFT 005930.KS 7203.T [--years 1] [--freq daily]
         [--rf auto|0.04] [--rf-tenor 10y|3m] [--strictness standard] [--benchmark ^GSPC]
-        [--no-context] [--no-sector] [--csv out.csv]
+        [--no-context] [--no-sector] [--no-news] [--news-days 7] [--csv out.csv]
 """
 import argparse, sys, datetime as dt
 import numpy as np, pandas as pd
@@ -24,6 +24,30 @@ CHEAP_X        = 0.67    # P/E <= 0.67x sector median -> "cheap vs sector"
 HIGH_PEG       = 2.0     # PEG above 2 -> "high PEG"
 PEER_N         = 50      # sector peers = largest N by market cap in the same country and sector
 MIN_PEERS      = 5       # need at least this many valid peer values for a sector median
+# News sentiment: context and flag only, it never changes the Buy/Sell/Hold call.
+NEWS_DAYS      = 7       # only headlines published in the last N days
+NEWS_POS       = 0.10    # average headline score >= +0.10 -> positive (guess)
+NEWS_NEG       = -0.10   # average headline score <= -0.10 -> negative (guess)
+NEWS_TOP       = 2       # headlines shown per stock
+# Established sources only. Matched against the publisher name (Yahoo) or the source site (Google News).
+# Edit freely: publisher name (lower case) -> site domain.
+NEWS_SOURCES = {
+    'the straits times': 'straitstimes.com', 'straits times': 'straitstimes.com',
+    'the business times': 'businesstimes.com.sg', 'business times': 'businesstimes.com.sg',
+    'the wall street journal': 'wsj.com', 'wsj': 'wsj.com', 'barron\'s': 'barrons.com', 'marketwatch': 'marketwatch.com',
+    'the economist': 'economist.com', 'economist': 'economist.com',
+    'yahoo finance': 'finance.yahoo.com', 'yahoo news': 'news.yahoo.com', 'yahoo finance video': 'finance.yahoo.com',
+    'reuters': 'reuters.com', 'bloomberg': 'bloomberg.com', 'financial times': 'ft.com', 'cnbc': 'cnbc.com',
+    'associated press': 'apnews.com', 'ap news': 'apnews.com', 'the new york times': 'nytimes.com',
+    'nikkei asia': 'asia.nikkei.com', 'south china morning post': 'scmp.com', 'cna': 'channelnewsasia.com',
+    'the edge singapore': 'theedgesingapore.com', 'the korea herald': 'koreaherald.com', 'korea herald': 'koreaherald.com',
+    'korea joongang daily': 'koreajoongangdaily.joins.com', 'yonhap news agency': 'yna.co.kr', 'the korea times': 'koreatimes.co.kr',
+}
+# Extra names to look for in headlines when the Yahoo company name is not how the press writes it.
+NEWS_ALIASES = {'005930.KS': ['Samsung'], 'D05.SI': ['DBS'], 'GOOGL': ['Google', 'Alphabet'], 'GOOG': ['Google', 'Alphabet']}
+# Google News edition by suffix (for the RSS search). Default US English.
+NEWS_EDITION = {'.SI': ('en-SG', 'SG'), '.KS': ('en-US', 'US'), '.HK': ('en-HK', 'HK'), '.L': ('en-GB', 'GB'),
+                '.AX': ('en-AU', 'AU'), '.NS': ('en-IN', 'IN'), '.BO': ('en-IN', 'IN'), '.TO': ('en-CA', 'CA')}
 
 # Benchmark by ticker suffix ('' = no suffix = US). Override with --benchmark.
 BENCHMARKS = {
@@ -215,7 +239,7 @@ def valuation_ratios(ticker, compare_sector=True):
     v = dict(pe=pos(_num(info.get('trailingPE'))), fwd_pe=pos(_num(info.get('forwardPE'))),
              peg=pos(_num(info.get('trailingPegRatio') or info.get('pegRatio'))),
              pb=pos(_num(info.get('priceToBook'))), ev_ebitda=pos(_num(info.get('enterpriseToEbitda'))),
-             sector=info.get('sector'))
+             sector=info.get('sector'), company=info.get('shortName') or info.get('longName'))
     region = REGION.get(suffix_of(ticker))
     if compare_sector and region and v['sector']:
         med = sector_medians(region, v['sector'])
@@ -234,6 +258,152 @@ def context_flags(row):
         elif pe <= CHEAP_X * sec: f.append('cheap vs sector')
     if g('peg') is not None and row['peg'] > HIGH_PEG: f.append('high PEG')
     return '; '.join(f)
+
+# ---------------------------------------------------------------- CONTEXT: NEWS SENTIMENT (last NEWS_DAYS, allowlisted sources)
+# Finance words VADER's general lexicon misses or mis-scores. Scale -4..+4 like VADER. Guesses, edit freely.
+FIN_LEXICON = {
+    'beat': 2.0, 'beats': 2.0, 'tops': 1.5, 'record': 1.5, 'upgrade': 2.0, 'upgrades': 2.0, 'upgraded': 2.0,
+    'outperform': 2.0, 'surge': 2.5, 'surges': 2.5, 'soar': 2.5, 'soars': 2.5, 'jump': 1.5, 'jumps': 1.5,
+    'rally': 2.0, 'rallies': 2.0, 'climb': 1.2, 'climbs': 1.2, 'rise': 1.0, 'rises': 1.0, 'gain': 1.2, 'gains': 1.2,
+    'buyback': 1.5, 'dividend': 1.0, 'raises': 1.0, 'expand': 1.0, 'expands': 1.0, 'bullish': 2.0, 'rebound': 1.5,
+    'miss': -2.0, 'misses': -2.0, 'downgrade': -2.0, 'downgrades': -2.0, 'downgraded': -2.0, 'underperform': -2.0,
+    'plunge': -2.5, 'plunges': -2.5, 'tumble': -2.0, 'tumbles': -2.0, 'slump': -2.0, 'slumps': -2.0, 'sink': -1.5,
+    'sinks': -1.5, 'slide': -1.5, 'slides': -1.5, 'fall': -1.2, 'falls': -1.2, 'drop': -1.2, 'drops': -1.2,
+    'sell-off': -2.0, 'selloff': -2.0, 'lawsuit': -1.5, 'probe': -1.5, 'investigation': -1.5, 'fine': -1.0,
+    'fined': -1.5, 'recall': -1.5, 'layoffs': -1.5, 'cuts': -1.0, 'warning': -1.5, 'bearish': -2.0, 'halt': -1.5,
+    'pause': -1.0, 'delay': -1.0, 'delays': -1.0, 'weak': -1.5, 'fears': -1.5, 'concerns': -1.0,
+}
+_VADER = None
+
+def _vader():
+    global _VADER
+    if _VADER is None:
+        from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
+        _VADER = SentimentIntensityAnalyzer()
+        _VADER.lexicon.update(FIN_LEXICON)
+    return _VADER
+
+def _source_ok(name='', url=''):
+    """Return the allowlisted source name, or None."""
+    n = (name or '').strip().lower()
+    if n in NEWS_SOURCES:
+        return name.strip()
+    u = (url or '').lower()
+    for pub, dom in NEWS_SOURCES.items():
+        if dom and dom in u:
+            return name.strip() or pub.title()
+    return None
+
+def _name_keys(ticker, company):
+    """Words a headline must contain to count as being about this company."""
+    import re
+    keys = set(NEWS_ALIASES.get(ticker, []))
+    base = ticker.split('.')[0]
+    if base.isalpha() and len(base) >= 2:
+        keys.add(base)
+    if company:
+        c = re.sub(r'[,.]', ' ', company)
+        c = re.sub(r'\b(inc|corp|corporation|co|company|ltd|limited|plc|holdings?|group|the|class [a-z]|sa|ag|nv|se)\b', ' ',
+                   c, flags=re.I)
+        c = ' '.join(c.split())
+        if c:
+            keys.add(c)
+            first = c.split()[0]
+            if len(first) >= 3:
+                keys.add(first)
+    return [k for k in keys if k]
+
+def _mentions(title, keys):
+    import re
+    return any(re.search(r'(?<![A-Za-z])' + re.escape(k) + r'(?![A-Za-z])', title, re.I) for k in keys)
+
+def _yahoo_news(ticker, queries, since):
+    import yfinance as yf
+    out = []
+    for q in queries:
+        try:
+            items = yf.Search(q, news_count=50, max_results=1).news or []
+        except Exception as e:
+            print(f'warning: Yahoo news search failed for {q}: {e}', file=sys.stderr)
+            continue
+        for a in items:
+            when = dt.datetime.fromtimestamp(a.get('providerPublishTime', 0), dt.timezone.utc)
+            if when < since:
+                continue
+            # url left empty on purpose: Yahoo hosts syndicated stories on finance.yahoo.com, so only the
+            # publisher name says who wrote it.
+            out.append(dict(title=a.get('title', ''), source=a.get('publisher', ''), url='', link=a.get('link', ''), date=when,
+                            tagged=ticker in (a.get('relatedTickers') or [])))
+    return out
+
+def _google_news(ticker, query, days, since):
+    """Google News RSS search. Free, no key; source site is in each item. Fails quietly if blocked."""
+    import urllib.request, urllib.parse, xml.etree.ElementTree as ET
+    from email.utils import parsedate_to_datetime
+    hl, gl = NEWS_EDITION.get(suffix_of(ticker), ('en-US', 'US'))
+    url = ('https://news.google.com/rss/search?' +
+           urllib.parse.urlencode({'q': f'{query} when:{days}d', 'hl': hl, 'gl': gl, 'ceid': f'{gl}:en'}))
+    try:
+        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (stock_trend.py)'})
+        root = ET.fromstring(urllib.request.urlopen(req, timeout=15).read())
+    except Exception as e:
+        print(f'warning: Google News RSS unavailable ({type(e).__name__}); using Yahoo news only', file=sys.stderr)
+        return []
+    out = []
+    for it in root.iter('item'):
+        src = it.find('source')
+        name, site = (src.text or '', src.get('url', '')) if src is not None else ('', '')
+        title = it.findtext('title') or ''
+        if name and title.endswith(' - ' + name):
+            title = title[: -len(name) - 3]
+        try:
+            when = parsedate_to_datetime(it.findtext('pubDate'))
+        except Exception:
+            continue
+        if when >= since:
+            out.append(dict(title=title, source=name, url=site, date=when, tagged=False))
+    return out
+
+def news_sentiment(ticker, company=None, days=NEWS_DAYS):
+    """Headlines from the last `days` days, from allowlisted sources only, about this company.
+    Scored with VADER + FIN_LEXICON on the headline text. Never invents headlines: no match -> 'no news'."""
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+    keys = _name_keys(ticker, company)
+    name_q = max(keys, key=len) if keys else ticker
+    raw = _yahoo_news(ticker, list(dict.fromkeys([ticker, name_q])), since)
+    raw += _google_news(ticker, f'"{name_q}"', days, since)
+    seen, arts = set(), []
+    for a in sorted(raw, key=lambda a: a['date'], reverse=True):
+        src = _source_ok(a['source'], a['url'])
+        k = ''.join(ch for ch in a['title'].lower() if ch.isalnum())[:80]
+        if not src or k in seen or not a['title']:
+            continue
+        if not _mentions(a['title'], keys):   # market-wide stories tagged with the ticker are skipped
+            continue
+        seen.add(k)
+        try:
+            a['score'] = _vader().polarity_scores(a['title'])['compound']
+        except ImportError:
+            print('warning: pip install vaderSentiment for news scores', file=sys.stderr)
+            return dict(news='n/a', news_n=0, news_note='vaderSentiment not installed')
+        a['source'] = src
+        arts.append(a)
+    if not arts:
+        return dict(news='no news', news_n=0, news_score=None, news_top=[])
+    avg = float(np.mean([a['score'] for a in arts]))
+    label = 'positive' if avg >= NEWS_POS else 'negative' if avg <= NEWS_NEG else 'neutral'
+    top = sorted(arts, key=lambda a: abs(a['score']), reverse=True)[:NEWS_TOP]
+    return dict(news=label, news_n=len(arts), news_score=avg,
+                news_top=[dict(title=a['title'], source=a['source'], date=a['date'].date().isoformat(),
+                               score=round(a['score'], 2)) for a in top],
+                news_all=[dict(title=a['title'], source=a['source'], date=a['date'].date().isoformat(),
+                               score=round(a['score'], 2)) for a in arts])
+
+def news_flag(trend, news):
+    """Flag only. Trend and news pointing in opposite directions."""
+    if trend == 'Uptrend' and news == 'negative': return 'bullish trend but negative news'
+    if trend == 'Downtrend' and news == 'positive': return 'bearish trend but positive news'
+    return ''
 
 # ---------------------------------------------------------------- RECOMMENDATION RULES
 def recommend(trend, asig, strictness):
@@ -262,7 +432,7 @@ def download(tickers, start):
     return close
 
 def run(tickers, years=1, freq='daily', rf='auto', rf_tenor='10y', strictness='standard', bench_override=None, close=None,
-        context=True, compare_sector=True):
+        context=True, compare_sector=True, news=True, news_days=NEWS_DAYS):
     tickers = [t.strip().upper() for t in tickers if t.strip()]
     bmap = {t: benchmark_for(t, bench_override) for t in tickers}
     if close is None:
@@ -294,6 +464,17 @@ def run(tickers, years=1, freq='daily', rf='auto', rf_tenor='10y', strictness='s
             row.update(risk_ratios(close[t], years, rfs))
             row.update(valuation_ratios(t, compare_sector))
             row['flags'] = context_flags(row)
+        if news:      # news sentiment: context and a flag only, never used in recommend()
+            company = row.get('company')
+            if company is None:
+                try:
+                    import yfinance as yf
+                    inf = yf.Ticker(t).info or {}
+                    company = inf.get('shortName') or inf.get('longName')
+                except Exception:
+                    company = None
+            row.update(news_sentiment(t, company, news_days))
+            row['news_flag'] = news_flag(row['trend'], row['news'])
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -330,6 +511,24 @@ def context_markdown(df):
                    f"{vs(r, 'pb', 'sec_pb')} | {f(r, 'ev_ebitda', '{:.1f}')} | {r.get('flags') or ''} |")
     return '\n'.join(out)
 
+def news_markdown(df):
+    """Third small table: news sentiment, last N days, allowlisted sources only."""
+    if 'news' not in df:
+        return ''
+    out = ['| Ticker | News | Articles | Top headlines (source, date) | Flag |', '|---|---|---|---|---|']
+    for _, r in df.iterrows():
+        r = r.to_dict()
+        sc = r.get('news_score')
+        lab = r.get('news') or 'n/a'
+        if sc is not None and not (isinstance(sc, float) and np.isnan(sc)):
+            lab += f' ({sc:+.2f})'
+        top = r.get('news_top') if isinstance(r.get('news_top'), list) else []
+        heads = '<br>'.join(f"{h['title']} ({h['source']}, {h['date']})".replace('|', '/') for h in top) or '–'
+        n = r.get('news_n')
+        n = int(n) if n is not None and not (isinstance(n, float) and np.isnan(n)) else 0
+        out.append(f"| {r['ticker']} | {lab} | {n} | {heads} | {r.get('news_flag') or ''} |")
+    return '\n'.join(out)
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('tickers', nargs='+')
@@ -341,14 +540,19 @@ if __name__ == '__main__':
     ap.add_argument('--benchmark', default=None, help='force one benchmark for all tickers')
     ap.add_argument('--no-context', action='store_true', help='skip the risk + valuation table')
     ap.add_argument('--no-sector', action='store_true', help='skip the sector-median lookup (faster)')
+    ap.add_argument('--no-news', action='store_true', help='skip the news sentiment table')
+    ap.add_argument('--news-days', type=int, default=NEWS_DAYS, help='look back this many days for news (default 7)')
     ap.add_argument('--csv', default=None)
     a = ap.parse_args()
     df = run(a.tickers, a.years, a.freq, a.rf, a.rf_tenor, a.strictness, a.benchmark,
-             context=not a.no_context, compare_sector=not a.no_sector)
+             context=not a.no_context, compare_sector=not a.no_sector, news=not a.no_news, news_days=a.news_days)
     print(to_markdown(df))
     ctx = '' if a.no_context else context_markdown(df)
     if ctx:
         print('\nRisk & valuation (context only, does not change the call):\n' + ctx)
+    nws = '' if a.no_news else news_markdown(df)
+    if nws:
+        print(f'\nNews sentiment, last {a.news_days} days, established sources only (context only, does not change the call):\n' + nws)
     rfp = lambda r: f"rf {r['rf_src']} {r['rf_avg']:.2%}" if 'rf_avg' in r and pd.notna(r['rf_avg']) else f"rf {r.get('rf_src', '?')}"
     print("\nBenchmark / risk-free: " + ', '.join(f"{r['ticker']}→{r['benchmark']} ({rfp(r)})" for _, r in df.iterrows()))
     print(f"Settings: MA {MA_WINDOW}d, band ±{BAND:.0%}, slope lookback {SLOPE_LOOKBACK}d, "
@@ -357,6 +561,10 @@ if __name__ == '__main__':
         print(f"Context: Sharpe/vol/max DD on the same {a.years:g}y daily prices and rf. Sector = median of the largest {PEER_N} "
               f"stocks in the same country and sector (Yahoo screener). Flags (guesses): max DD < {DEEP_DD:.0%}, vol > {HIGH_VOL:.0%}, "
               f"P/E >= {EXPENSIVE_X}x or <= {CHEAP_X}x sector, PEG > {HIGH_PEG}.")
+    if nws:
+        print(f"News: headlines from Yahoo Finance search and Google News RSS, kept only if the source is in NEWS_SOURCES and the "
+              f"headline names the company. Score = average VADER compound (with finance terms) of the headlines; positive >= {NEWS_POS:+.2f}, "
+              f"negative <= {NEWS_NEG:+.2f} (guesses). Headline text only, not full articles.")
     print("Not financial advice. Mechanical screen on historical prices only.")
     if a.csv:
-        df.to_csv(a.csv, index=False); print(f'Saved {a.csv}')
+        df.drop(columns=[c for c in ('news_top', 'news_all') if c in df]).to_csv(a.csv, index=False); print(f'Saved {a.csv}')
