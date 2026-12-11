@@ -63,7 +63,7 @@ NEWS_SOURCES = {
     'the times': 'thetimes.co.uk', 'city a.m.': 'cityam.com', 'politico europe': 'politico.eu',
 }
 # Extra names to look for in headlines when the Yahoo company name is not how the press writes it.
-NEWS_ALIASES = {'005930.KS': ['Samsung'], 'D05.SI': ['DBS'], 'GOOGL': ['Google', 'Alphabet'], 'GOOG': ['Google', 'Alphabet']}
+NEWS_ALIASES = {'005930.KS': ['Samsung'], 'D05.SI': ['DBS'], 'O39.SI': ['OCBC'], 'U11.SI': ['UOB'], 'GOOGL': ['Google', 'Alphabet'], 'GOOG': ['Google', 'Alphabet']}
 # Google News edition by suffix (for the RSS search). Default US English.
 NEWS_EDITION = {'.SI': ('en-SG', 'SG'), '.KS': ('en-US', 'US'), '.HK': ('en-HK', 'HK'), '.L': ('en-GB', 'GB'),
                 '.AX': ('en-AU', 'AU'), '.NS': ('en-IN', 'IN'), '.BO': ('en-IN', 'IN'), '.TO': ('en-CA', 'CA')}
@@ -399,8 +399,9 @@ def news_sentiment(ticker, company=None, days=NEWS_DAYS):
     since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
     keys = _name_keys(ticker, company)
     name_q = _clean_name(company) or (NEWS_ALIASES.get(ticker) or [ticker])[0]   # search query, e.g. "Samsung Electronics"
-    raw = _yahoo_news(ticker, list(dict.fromkeys([ticker, name_q])), since)
-    raw += _google_news(ticker, f'"{name_q}"', days, since)
+    aliases = NEWS_ALIASES.get(ticker, [])   # also searched, e.g. "OCBC" for Oversea-Chinese Banking Corporation
+    raw = _yahoo_news(ticker, list(dict.fromkeys([ticker, name_q] + aliases)), since)
+    raw += _google_news(ticker, ' OR '.join(f'"{q}"' for q in dict.fromkeys([name_q] + aliases)), days, since)
     seen, arts = set(), []
     for a in sorted(raw, key=lambda a: a['date'], reverse=True):
         src = _source_ok(a['source'], a['url'])
