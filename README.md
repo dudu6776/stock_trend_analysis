@@ -1,6 +1,6 @@
 # Stock trend analysis
 
-A rule-based stock screener, packaged as a Claude skill (`SKILL.md`) with a standalone Python script (`stock_trend.py`). Give it any list of tickers (any market, Yahoo Finance format) and it prints one compact row per stock with the trend, alpha, beta, R² and a Buy/Sell/Hold call.
+A rule-based stock screener, packaged as a Claude skill (`SKILL.md`) with a standalone Python script (`stock_trend.py`). Give it any list of tickers (any market, Yahoo Finance format) and it prints one compact row per stock with the trend, alpha, beta, R² and a Buy/Sell/Hold call, followed by a small risk and valuation table for context.
 
 > **Not financial advice.** This is a mechanical screen on past prices only.
 
@@ -21,6 +21,12 @@ Excess stock return = alpha + beta × excess benchmark return, against the stock
 
 Flags that don't change the call: beta > 1.3 ("high beta"), R² < 0.20 ("low R²").
 
+**Context: risk and valuation (does not change the call)**
+- Risk, on the same 1-year daily prices and risk-free rate: Sharpe ratio, annualised volatility, max drawdown.
+- Valuation from Yahoo Finance: trailing P/E, forward P/E, PEG, price to book, EV/EBITDA. Missing fields show as "–".
+- Sector median (in brackets) for P/E, forward P/E and P/B: the 50 largest stocks in the same country and sector, via the Yahoo screener.
+- Flags (thresholds are guesses): max drawdown < -30% "deep drawdown", volatility > 40% "high volatility", P/E ≥ 1.5× sector "expensive vs sector" or ≤ 0.67× "cheap vs sector", PEG > 2 "high PEG".
+
 ## Default settings
 
 | Setting | Value |
@@ -40,7 +46,7 @@ pip install -r requirements.txt
 python stock_trend.py AAPL MSFT 005930.KS 7203.T
 ```
 
-Options: `--years 1`, `--freq daily|weekly|monthly`, `--rf auto|0.04`, `--rf-tenor 10y|3m`, `--strictness lenient|standard|strict`, `--benchmark ^GSPC`, `--csv out.csv`.
+Options: `--years 1`, `--freq daily|weekly|monthly`, `--rf auto|0.04`, `--rf-tenor 10y|3m`, `--strictness lenient|standard|strict`, `--benchmark ^GSPC`, `--no-context`, `--no-sector`, `--csv out.csv`.
 
 Needs network access to Yahoo Finance and `fred.stlouisfed.org`.
 

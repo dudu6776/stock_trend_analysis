@@ -3,7 +3,8 @@
 
 Usage:
   python stock_trend.py AAPL MSFT 005930.KS 7203.T [--years 1] [--freq daily]
-        [--rf auto|0.04] [--rf-tenor 10y|3m] [--strictness standard] [--benchmark ^GSPC] [--csv out.csv]
+        [--rf auto|0.04] [--rf-tenor 10y|3m] [--strictness standard] [--benchmark ^GSPC]
+        [--no-context] [--no-sector] [--csv out.csv]
 """
 import argparse, sys, datetime as dt
 import numpy as np, pandas as pd
@@ -15,6 +16,14 @@ SLOPE_LOOKBACK = 20      # MA slope = MA today vs MA 20 trading days ago
 ALPHA_P        = 0.05    # p-value threshold for "significant" alpha (5%)
 HIGH_BETA      = 1.3     # flag only, does not change the call
 LOW_R2         = 0.20    # flag only: benchmark explains little, alpha/beta less reliable
+# Risk & valuation flags: context only, they never change the Buy/Sell/Hold call. Thresholds are guesses.
+HIGH_VOL       = 0.40    # annualised volatility above 40% -> "high volatility"
+DEEP_DD        = -0.30   # max drawdown worse than -30% over the window -> "deep drawdown"
+EXPENSIVE_X    = 1.5     # P/E (trailing, else forward) >= 1.5x sector median -> "expensive vs sector"
+CHEAP_X        = 0.67    # P/E <= 0.67x sector median -> "cheap vs sector"
+HIGH_PEG       = 2.0     # PEG above 2 -> "high PEG"
+PEER_N         = 50      # sector peers = largest N by market cap in the same country and sector
+MIN_PEERS      = 5       # need at least this many valid peer values for a sector median
 
 # Benchmark by ticker suffix ('' = no suffix = US). Override with --benchmark.
 BENCHMARKS = {
@@ -42,6 +51,15 @@ RF_COUNTRY = {
     '.ST': 'SE', '.MX': 'MX', '.NZ': 'NZ',
 }   # Not on FRED (SG, HK, TW, CN, IN, BR, ID): pass --rf with a yield you looked up.
 _RF_CACHE = {}
+
+# Yahoo screener region code by suffix, for the sector-median comparison.
+REGION = {
+    '': 'us', '.KS': 'kr', '.KQ': 'kr', '.T': 'jp', '.L': 'gb', '.HK': 'hk', '.SI': 'sg',
+    '.TW': 'tw', '.TWO': 'tw', '.SS': 'cn', '.SZ': 'cn', '.NS': 'in', '.BO': 'in', '.AX': 'au',
+    '.TO': 'ca', '.V': 'ca', '.DE': 'de', '.F': 'de', '.PA': 'fr', '.AS': 'nl', '.SW': 'ch',
+    '.MI': 'it', '.MC': 'es', '.ST': 'se', '.SA': 'br', '.MX': 'mx', '.NZ': 'nz', '.JK': 'id',
+}
+_PEER_CACHE = {}
 
 def suffix_of(ticker):
     if '.' in ticker and not ticker.startswith('^'):
@@ -136,6 +154,87 @@ def alpha_signal(reg):
         return 'Positive (sig)' if reg['alpha_ann'] > 0 else 'Negative (sig)'
     return 'Positive (not sig)' if reg['alpha_ann'] > 0 else 'Negative (not sig)'
 
+# ---------------------------------------------------------------- CONTEXT: RISK RATIOS (same price window)
+def risk_ratios(close: pd.Series, years, rf_annual):
+    """Sharpe (excess return over the country rf), annualised volatility, max drawdown. Daily data."""
+    c = close.dropna()
+    c = c[c.index >= c.index[-1] - pd.DateOffset(years=years)]
+    r = c.pct_change().dropna()
+    if len(r) < 20:
+        return {}
+    if isinstance(rf_annual, pd.Series):
+        rf_y = rf_annual.reindex(rf_annual.index.union(r.index)).ffill().reindex(r.index).bfill().fillna(rf_annual.iloc[-1])
+    else:
+        rf_y = pd.Series(float(rf_annual), index=r.index)
+    ex = r - ((1 + rf_y) ** (1 / 252) - 1)
+    vol = r.std() * np.sqrt(252)
+    sharpe = ex.mean() / ex.std() * np.sqrt(252) if ex.std() > 0 else np.nan
+    max_dd = (c / c.cummax() - 1).min()
+    return dict(sharpe=sharpe, vol_ann=vol, max_dd=max_dd)
+
+# ---------------------------------------------------------------- CONTEXT: VALUATION RATIOS
+def _num(v):
+    try:
+        v = float(v)
+        return v if np.isfinite(v) else None
+    except (TypeError, ValueError):
+        return None
+
+def sector_medians(region, sector):
+    """Median trailing P/E, forward P/E and P/B of the largest PEER_N stocks in the same country and
+    sector (Yahoo screener). Peers reporting in another currency or with negative values are skipped."""
+    key = (region, sector)
+    if key in _PEER_CACHE:
+        return _PEER_CACHE[key]
+    out = {}
+    try:
+        import yfinance as yf
+        from yfinance import EquityQuery as Q
+        res = yf.screen(Q('and', [Q('eq', ['region', region]), Q('eq', ['sector', sector])]),
+                        size=PEER_N, sortField='intradaymarketcap', sortAsc=False)
+        quotes = [q for q in res.get('quotes', []) if q.get('currency') == q.get('financialCurrency', q.get('currency'))]
+        for f in ('trailingPE', 'forwardPE', 'priceToBook'):
+            vals = [v for v in (_num(q.get(f)) for q in quotes) if v is not None and v > 0]
+            if len(vals) >= MIN_PEERS:
+                out[f] = float(np.median(vals))
+        out['n_peers'] = len(quotes)
+    except Exception as e:
+        print(f'warning: sector screen failed for {region}/{sector}: {e}', file=sys.stderr)
+    _PEER_CACHE[key] = out
+    return out
+
+def valuation_ratios(ticker, compare_sector=True):
+    """Trailing/forward P/E, PEG, P/B, EV/EBITDA from Yahoo, plus sector medians. Missing fields -> None."""
+    try:
+        import yfinance as yf
+        info = yf.Ticker(ticker).info or {}
+    except Exception as e:
+        print(f'warning: no fundamentals for {ticker}: {e}', file=sys.stderr)
+        return {}
+    pos = lambda v: v if v is not None and v > 0 else None   # negative P/E etc. is not meaningful
+    v = dict(pe=pos(_num(info.get('trailingPE'))), fwd_pe=pos(_num(info.get('forwardPE'))),
+             peg=pos(_num(info.get('trailingPegRatio') or info.get('pegRatio'))),
+             pb=pos(_num(info.get('priceToBook'))), ev_ebitda=pos(_num(info.get('enterpriseToEbitda'))),
+             sector=info.get('sector'))
+    region = REGION.get(suffix_of(ticker))
+    if compare_sector and region and v['sector']:
+        med = sector_medians(region, v['sector'])
+        v.update(sec_pe=med.get('trailingPE'), sec_fwd_pe=med.get('forwardPE'), sec_pb=med.get('priceToBook'))
+    return v
+
+def context_flags(row):
+    """Flags only. They do not change the call."""
+    f = []
+    g = lambda k: row.get(k) if row.get(k) is not None and not (isinstance(row.get(k), float) and np.isnan(row.get(k))) else None
+    if g('max_dd') is not None and row['max_dd'] < DEEP_DD: f.append('deep drawdown')
+    if g('vol_ann') is not None and row['vol_ann'] > HIGH_VOL: f.append('high volatility')
+    pe, sec = (g('pe'), g('sec_pe')) if g('pe') and g('sec_pe') else (g('fwd_pe'), g('sec_fwd_pe'))
+    if pe and sec:
+        if pe >= EXPENSIVE_X * sec: f.append('expensive vs sector')
+        elif pe <= CHEAP_X * sec: f.append('cheap vs sector')
+    if g('peg') is not None and row['peg'] > HIGH_PEG: f.append('high PEG')
+    return '; '.join(f)
+
 # ---------------------------------------------------------------- RECOMMENDATION RULES
 def recommend(trend, asig, strictness):
     up, down = trend == 'Uptrend', trend == 'Downtrend'
@@ -162,7 +261,8 @@ def download(tickers, start):
         close = close.to_frame(tickers[0])
     return close
 
-def run(tickers, years=1, freq='daily', rf='auto', rf_tenor='10y', strictness='standard', bench_override=None, close=None):
+def run(tickers, years=1, freq='daily', rf='auto', rf_tenor='10y', strictness='standard', bench_override=None, close=None,
+        context=True, compare_sector=True):
     tickers = [t.strip().upper() for t in tickers if t.strip()]
     bmap = {t: benchmark_for(t, bench_override) for t in tickers}
     if close is None:
@@ -190,6 +290,10 @@ def run(tickers, years=1, freq='daily', rf='auto', rf_tenor='10y', strictness='s
         if 'beta' in reg and reg['beta'] > HIGH_BETA: notes.append('high beta')
         if 'r2' in reg and reg['r2'] < LOW_R2: notes.append('low R² (benchmark explains little)')
         row['notes'] = '; '.join(n for n in notes if n)
+        if context:   # risk + valuation: shown as context and flags only, never used in recommend()
+            row.update(risk_ratios(close[t], years, rfs))
+            row.update(valuation_ratios(t, compare_sector))
+            row['flags'] = context_flags(row)
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -207,6 +311,25 @@ def to_markdown(df):
         out.append(f"| {r['ticker']} | {trend} | {alpha} | {beta} | {r2} | {call} |")
     return '\n'.join(out)
 
+def context_markdown(df):
+    """Second small table: risk + valuation context. Sector median in brackets where available."""
+    if 'sharpe' not in df and 'pe' not in df:
+        return ''
+    def f(r, k, fmt):
+        v = r.get(k)
+        return fmt.format(v) if v is not None and not (isinstance(v, float) and np.isnan(v)) else '–'
+    def vs(r, k, sk):
+        s = f(r, k, '{:.1f}')
+        return s + (f" ({f(r, sk, '{:.1f}')})" if f(r, sk, '{:.1f}') != '–' else '')
+    out = ['| Ticker | Sharpe | Vol | Max DD | P/E ttm (sector) | Fwd P/E (sector) | PEG | P/B (sector) | EV/EBITDA | Flags |',
+           '|---|---|---|---|---|---|---|---|---|---|']
+    for _, r in df.iterrows():
+        r = r.to_dict()
+        out.append(f"| {r['ticker']} | {f(r, 'sharpe', '{:.2f}')} | {f(r, 'vol_ann', '{:.0%}')} | {f(r, 'max_dd', '{:.0%}')} | "
+                   f"{vs(r, 'pe', 'sec_pe')} | {vs(r, 'fwd_pe', 'sec_fwd_pe')} | {f(r, 'peg', '{:.2f}')} | "
+                   f"{vs(r, 'pb', 'sec_pb')} | {f(r, 'ev_ebitda', '{:.1f}')} | {r.get('flags') or ''} |")
+    return '\n'.join(out)
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('tickers', nargs='+')
@@ -216,14 +339,24 @@ if __name__ == '__main__':
     ap.add_argument('--rf-tenor', choices=['10y', '3m'], default='10y')
     ap.add_argument('--strictness', choices=['lenient', 'standard', 'strict'], default='standard')
     ap.add_argument('--benchmark', default=None, help='force one benchmark for all tickers')
+    ap.add_argument('--no-context', action='store_true', help='skip the risk + valuation table')
+    ap.add_argument('--no-sector', action='store_true', help='skip the sector-median lookup (faster)')
     ap.add_argument('--csv', default=None)
     a = ap.parse_args()
-    df = run(a.tickers, a.years, a.freq, a.rf, a.rf_tenor, a.strictness, a.benchmark)
+    df = run(a.tickers, a.years, a.freq, a.rf, a.rf_tenor, a.strictness, a.benchmark,
+             context=not a.no_context, compare_sector=not a.no_sector)
     print(to_markdown(df))
+    ctx = '' if a.no_context else context_markdown(df)
+    if ctx:
+        print('\nRisk & valuation (context only, does not change the call):\n' + ctx)
     rfp = lambda r: f"rf {r['rf_src']} {r['rf_avg']:.2%}" if 'rf_avg' in r and pd.notna(r['rf_avg']) else f"rf {r.get('rf_src', '?')}"
     print("\nBenchmark / risk-free: " + ', '.join(f"{r['ticker']}→{r['benchmark']} ({rfp(r)})" for _, r in df.iterrows()))
     print(f"Settings: MA {MA_WINDOW}d, band ±{BAND:.0%}, slope lookback {SLOPE_LOOKBACK}d, "
           f"{a.years:g}y {a.freq} returns, rf {a.rf} ({a.rf_tenor}), alpha sig p<{ALPHA_P}, strictness {a.strictness}.")
+    if ctx:
+        print(f"Context: Sharpe/vol/max DD on the same {a.years:g}y daily prices and rf. Sector = median of the largest {PEER_N} "
+              f"stocks in the same country and sector (Yahoo screener). Flags (guesses): max DD < {DEEP_DD:.0%}, vol > {HIGH_VOL:.0%}, "
+              f"P/E >= {EXPENSIVE_X}x or <= {CHEAP_X}x sector, PEG > {HIGH_PEG}.")
     print("Not financial advice. Mechanical screen on historical prices only.")
     if a.csv:
         df.to_csv(a.csv, index=False); print(f'Saved {a.csv}')
