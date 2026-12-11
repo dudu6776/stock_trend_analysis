@@ -28,7 +28,7 @@ Flags that don't change the call: beta > 1.3 ("high beta"), R² < 0.20 ("low R²
 - Flags (thresholds are guesses): max drawdown < -30% "deep drawdown", volatility > 40% "high volatility", P/E ≥ 1.5× sector "expensive vs sector" or ≤ 0.67× "cheap vs sector", PEG > 2 "high PEG".
 
 **Context: news sentiment (does not change the call)**
-- Headlines from the last 7 days, from established sources only (`NEWS_SOURCES` in the script: The Straits Times, The Business Times, WSJ, The Economist, Yahoo Finance/News, Reuters, Bloomberg, FT, CNBC, Nikkei Asia, SCMP, Korea Herald and others). Blogs and content farms are excluded.
+- Headlines from the last 7 days, from established sources only (`NEWS_SOURCES` in the script, about 75 outlets: The Straits Times, The Business Times, WSJ, The Economist, Yahoo Finance/News, Reuters, Bloomberg, FT, CNBC, NYT, Nikkei Asia, SCMP, CNA, Korea Herald, Yonhap and others). Blogs and content farms are excluded.
 - Fetched from Yahoo Finance search (`yfinance`) and Google News RSS, both free. A headline must name the company.
 - Scored with VADER plus finance terms; average ≥ +0.10 positive, ≤ -0.10 negative (guesses). Shows article count and the top 2 headlines with source and date.
 - Flags: "bullish trend but negative news", "bearish trend but positive news". No matching news shows "no news".

@@ -64,7 +64,8 @@ Flags (thresholds are guesses, not user-confirmed; edit them in SETTINGS): max d
 A third small table, shown as context and a flag only. The Buy/Sell/Hold rules above ignore it.
 
 - Window: headlines published in the last 7 days (`NEWS_DAYS`, `--news-days`).
-- Sources: only publishers in `NEWS_SOURCES` (user asked for established outlets; the user named The Straits Times, The Business Times, WSJ, The Economist and Yahoo News). Default list: The Straits Times, The Business Times, WSJ, Barron's, MarketWatch, The Economist, Yahoo Finance / Yahoo News (Yahoo's own newsroom only, not the syndicated blogs it hosts), Reuters, Bloomberg, Financial Times, CNBC, AP, New York Times, Nikkei Asia, SCMP, CNA, The Edge Singapore, Korea Herald, Korea JoongAng Daily, Yonhap, Korea Times. Content farms and blogs (Motley Fool, 24/7 Wall St., Insider Monkey, Simply Wall St., GuruFocus, TIKR, Stocktwits, Benzinga, press releases) are excluded. Edit the dict to change it.
+- Purpose: an overview of what the press is saying. The user does not want it to influence Buy/Sell/Hold.
+- Sources: only publishers in `NEWS_SOURCES` (user asked for established outlets; the user named The Straits Times, The Business Times, WSJ, The Economist and Yahoo News). Default list (about 75 outlets): The Straits Times, The Business Times, WSJ, Barron's, MarketWatch, The Economist, Yahoo Finance / Yahoo News (Yahoo's own newsroom only, not the syndicated blogs it hosts), Reuters, Bloomberg, Financial Times, CNBC, AP, NYT, Washington Post, Investor's Business Daily, Fortune, Forbes, Axios, BBC, Guardian, Business Insider, Morningstar, Nikkei / Nikkei Asia, Japan Times, SCMP, The Standard (HK), Caixin, CNA, The Edge Singapore/Malaysia, Taipei Times, DigiTimes, Economic Times, Mint, AFR, Korea Herald, Korea JoongAng Daily, Yonhap, Korea Times, Chosun Ilbo, Maeil Business, Korea Economic Daily, Handelsblatt, Les Echos and more. Content farms and blogs (Motley Fool, 24/7 Wall St., Insider Monkey, Simply Wall St., GuruFocus, TIKR, Stocktwits, Benzinga, press releases) are excluded. Edit the dict to change it.
 - Fetching (free, no keys): Yahoo Finance search news via `yfinance` (by ticker and company name; filtered by publisher name), plus Google News RSS search (`news.google.com`, which carries each item's source site; this is what finds Straits Times / Business Times / Korea Herald coverage for SG and KR stocks). If Google News is unreachable the script warns and uses Yahoo only, which is thin outside the US.
 - Relevance: a headline must name the company (Yahoo short name, ticker, or `NEWS_ALIASES`), so market-wide stories merely tagged with the ticker are skipped.
 - Scoring (standalone script): VADER compound score of each headline, with finance terms added (`FIN_LEXICON`: beat/miss, upgrade/downgrade, surge/plunge, probe, lawsuit, buyback...). Average ≥ +0.10 → positive, ≤ -0.10 → negative, else neutral (thresholds are guesses). Headline text only; paywalls don't matter.
@@ -120,6 +121,25 @@ NEWS_SOURCES = {
     'nikkei asia': 'asia.nikkei.com', 'south china morning post': 'scmp.com', 'cna': 'channelnewsasia.com',
     'the edge singapore': 'theedgesingapore.com', 'the korea herald': 'koreaherald.com', 'korea herald': 'koreaherald.com',
     'korea joongang daily': 'koreajoongangdaily.joins.com', 'yonhap news agency': 'yna.co.kr', 'the korea times': 'koreatimes.co.kr',
+    # US / global
+    'the washington post': 'washingtonpost.com', 'investor\'s business daily': 'investors.com', 'fortune': 'fortune.com',
+    'forbes': 'forbes.com', 'axios': 'axios.com', 'bbc': 'bbc.com', 'bbc news': 'bbc.co.uk', 'the guardian': 'theguardian.com',
+    'fox business': 'foxbusiness.com', 'cnn': 'cnn.com', 'cnn business': 'cnn.com', 'politico': 'politico.com',
+    'business insider': 'businessinsider.com', 'the information': 'theinformation.com', 'dow jones newswires': 'dowjones.com',
+    'morningstar': 'morningstar.com', 'kiplinger': 'kiplinger.com', 'the telegraph': 'telegraph.co.uk',
+    # Asia
+    'the edge malaysia': 'theedgemalaysia.com', 'the star': 'thestar.com.my', 'today': 'todayonline.com',
+    'the japan times': 'japantimes.co.jp', 'nikkei': 'nikkei.com', 'kyodo news': 'kyodonews.net', 'caixin global': 'caixinglobal.com',
+    'the standard': 'thestandard.com.hk', 'hong kong free press': 'hongkongfp.com', 'taipei times': 'taipeitimes.com',
+    'focus taiwan': 'focustaiwan.tw', 'digitimes': 'digitimes.com', 'the economic times': 'economictimes.indiatimes.com',
+    'mint': 'livemint.com', 'business standard': 'business-standard.com', 'the hindu businessline': 'thehindubusinessline.com',
+    'the australian financial review': 'afr.com', 'the sydney morning herald': 'smh.com.au', 'abc news (au)': 'abc.net.au',
+    'bangkok post': 'bangkokpost.com', 'the jakarta post': 'thejakartapost.com', 'vnexpress international': 'e.vnexpress.net',
+    'chosun ilbo': 'chosun.com', 'the chosun daily': 'english.chosun.com', 'maeil business': 'mk.co.kr',
+    'the korea economic daily': 'kedglobal.com', 'businesskorea': 'businesskorea.co.kr', 'pulse by maeil business news korea': 'pulsenews.co.kr',
+    # Europe
+    'handelsblatt': 'handelsblatt.com', 'les echos': 'lesechos.fr', 'le monde': 'lemonde.fr', 'dw': 'dw.com',
+    'the times': 'thetimes.co.uk', 'city a.m.': 'cityam.com', 'politico europe': 'politico.eu',
 }
 # Extra names to look for in headlines when the Yahoo company name is not how the press writes it.
 NEWS_ALIASES = {'005930.KS': ['Samsung'], 'D05.SI': ['DBS'], 'GOOGL': ['Google', 'Alphabet'], 'GOOG': ['Google', 'Alphabet']}
@@ -317,7 +337,7 @@ def valuation_ratios(ticker, compare_sector=True):
     v = dict(pe=pos(_num(info.get('trailingPE'))), fwd_pe=pos(_num(info.get('forwardPE'))),
              peg=pos(_num(info.get('trailingPegRatio') or info.get('pegRatio'))),
              pb=pos(_num(info.get('priceToBook'))), ev_ebitda=pos(_num(info.get('enterpriseToEbitda'))),
-             sector=info.get('sector'), company=info.get('shortName') or info.get('longName'))
+             sector=info.get('sector'), company=info.get('longName') or info.get('shortName'))
     region = REGION.get(suffix_of(ticker))
     if compare_sector and region and v['sector']:
         med = sector_medians(region, v['sector'])
@@ -372,6 +392,13 @@ def _source_ok(name='', url=''):
             return name.strip() or pub.title()
     return None
 
+def _clean_name(company):
+    import re
+    c = re.sub(r'[,.]', ' ', company or '')
+    c = re.sub(r'\b(inc|corp|corporation|co|company|ltd|limited|plc|holdings?|group|the|class [a-z]|sa|ag|nv|se)\b', ' ',
+               c, flags=re.I)
+    return ' '.join(c.split())
+
 def _name_keys(ticker, company):
     """Words a headline must contain to count as being about this company."""
     import re
@@ -380,10 +407,7 @@ def _name_keys(ticker, company):
     if base.isalpha() and len(base) >= 2:
         keys.add(base)
     if company:
-        c = re.sub(r'[,.]', ' ', company)
-        c = re.sub(r'\b(inc|corp|corporation|co|company|ltd|limited|plc|holdings?|group|the|class [a-z]|sa|ag|nv|se)\b', ' ',
-                   c, flags=re.I)
-        c = ' '.join(c.split())
+        c = _clean_name(company)
         if c:
             keys.add(c)
             first = c.split()[0]
@@ -421,12 +445,18 @@ def _google_news(ticker, query, days, since):
     hl, gl = NEWS_EDITION.get(suffix_of(ticker), ('en-US', 'US'))
     url = ('https://news.google.com/rss/search?' +
            urllib.parse.urlencode({'q': f'{query} when:{days}d', 'hl': hl, 'gl': gl, 'ceid': f'{gl}:en'}))
-    try:
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (stock_trend.py)'})
-        root = ET.fromstring(urllib.request.urlopen(req, timeout=15).read())
-    except Exception as e:
-        print(f'warning: Google News RSS unavailable ({type(e).__name__}); using Yahoo news only', file=sys.stderr)
-        return []
+    import time
+    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (stock_trend.py)'})
+    for attempt in range(2):   # one retry: Google sometimes rate-limits back-to-back queries
+        try:
+            root = ET.fromstring(urllib.request.urlopen(req, timeout=15).read())
+            break
+        except Exception as e:
+            if attempt:
+                print(f'warning: Google News RSS unavailable for {query} ({type(e).__name__}); using Yahoo news only',
+                      file=sys.stderr)
+                return []
+            time.sleep(2)
     out = []
     for it in root.iter('item'):
         src = it.find('source')
@@ -447,7 +477,7 @@ def news_sentiment(ticker, company=None, days=NEWS_DAYS):
     Scored with VADER + FIN_LEXICON on the headline text. Never invents headlines: no match -> 'no news'."""
     since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
     keys = _name_keys(ticker, company)
-    name_q = max(keys, key=len) if keys else ticker
+    name_q = _clean_name(company) or (NEWS_ALIASES.get(ticker) or [ticker])[0]   # search query, e.g. "Samsung Electronics"
     raw = _yahoo_news(ticker, list(dict.fromkeys([ticker, name_q])), since)
     raw += _google_news(ticker, f'"{name_q}"', days, since)
     seen, arts = set(), []
@@ -548,7 +578,7 @@ def run(tickers, years=1, freq='daily', rf='auto', rf_tenor='10y', strictness='s
                 try:
                     import yfinance as yf
                     inf = yf.Ticker(t).info or {}
-                    company = inf.get('shortName') or inf.get('longName')
+                    company = inf.get('longName') or inf.get('shortName')
                 except Exception:
                     company = None
             row.update(news_sentiment(t, company, news_days))
